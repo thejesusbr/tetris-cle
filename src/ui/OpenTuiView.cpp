@@ -268,8 +268,12 @@ OpenTuiView::OpenTuiView() {
         raw.c_cc[VTIME] = 0;
         tcsetattr(STDIN_FILENO, TCSANOW, &raw);
 
-        savedStdinFlags_ = fcntl(STDIN_FILENO, F_GETFL, 0);
-        fcntl(STDIN_FILENO, F_SETFL, savedStdinFlags_ | O_NONBLOCK);
+        // We DO NOT set O_NONBLOCK here because stdin and stdout often share
+        // the same file description. Setting O_NONBLOCK on stdin would make
+        // stdout non-blocking too, causing large ANSI bursts (like the first
+        // frame's full-screen clear/draw) to be truncated with EAGAIN, leading
+        // to half-rendered screens. termios VMIN=0/VTIME=0 is sufficient for
+        // non-blocking TTY reads.
     }
 
     // ----- 2. measure the terminal & compute centering -----
@@ -332,7 +336,6 @@ void OpenTuiView::restoreStdin() {
     termios saved{};
     std::memcpy(&saved, savedTermios_, sizeof(saved));
     tcsetattr(STDIN_FILENO, TCSANOW, &saved);
-    fcntl(STDIN_FILENO, F_SETFL, savedStdinFlags_);
     stdinModified_ = false;
 }
 
