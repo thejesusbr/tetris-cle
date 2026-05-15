@@ -31,14 +31,14 @@ namespace {
 
 using Color = std::array<uint16_t, 4>;
 
-constexpr uint16_t F = 65535;     // full intensity
-constexpr uint16_t Z = 0;         // none
-
+// Helper to create RGBA colors matching OpenTui's internal [4]u16 layout
+// where the low byte is the channel and the high byte is metadata.
+// Passing 255 for alpha with 0 for metadata sets Intent=RGB.
 inline constexpr Color rgb(int r, int g, int b) {
-    return {static_cast<uint16_t>(r * 257),
-            static_cast<uint16_t>(g * 257),
-            static_cast<uint16_t>(b * 257),
-            F};
+    return {static_cast<uint16_t>(r),
+            static_cast<uint16_t>(g),
+            static_cast<uint16_t>(b),
+            255};  // alpha = 255, metadata = 0
 }
 
 constexpr Color kBlack       = rgb(  0,   0,   0);
@@ -301,6 +301,22 @@ OpenTuiView::OpenTuiView() {
     setUseThread(renderer_, false);
     setClearOnShutdown(renderer_, true);
     setupTerminal(renderer_, /*useAlternateScreen=*/true);
+
+    // After taking over the terminal, blank it once. Two reasons:
+    //
+    // 1. Entering the alt-screen does not guarantee a clean surface --
+    //    some terminals keep whatever was in the alt-buffer from the
+    //    previous program.
+    // 2. The renderer's first diff pass compares the (still empty)
+    //    nextRenderBuffer against the post-init currentRenderBuffer,
+    //    and only emits cells where the two differ. If we don't force
+    //    a known-blank physical surface, untouched areas of the buffer
+    //    leave whatever the terminal showed before us visible.
+    //
+    // The first render() call below uses force=true for the same
+    // reason: it guarantees every cell of our first frame reaches the
+    // terminal, regardless of what the diff thinks.
+    clearTerminal(renderer_);
 }
 
 OpenTuiView::~OpenTuiView() {
@@ -532,7 +548,9 @@ void OpenTuiView::render(const GameState& s) {
                  msg, kPauseFg, &kPauseBg);
     }
 
-    ::render(renderer_, /*force=*/false);
+    const bool force = firstRender_;
+    firstRender_ = false;
+    ::render(renderer_, force);
 }
 
 }  // namespace tetris::ui

@@ -39,6 +39,11 @@ private:
 
     OpenTuiRenderer* renderer_ = nullptr;
 
+    // Tracks whether render() has been called yet. The first call uses
+    // force=true so the diff doesn't skip cells that happen to look
+    // unchanged compared to the renderer's post-init baseline buffer.
+    bool firstRender_ = true;
+
     // Renderer surface size (matches the terminal's columns x rows so we
     // can paint a black background everywhere and only place the actual
     // game panel where there's room for it).
