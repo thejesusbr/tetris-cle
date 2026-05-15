@@ -6,6 +6,9 @@
 #include <thread>
 #include <vector>
 
+#include "tetris/Field.hpp"
+#include "tetris/Tetromino.hpp"
+
 // MACROS
 // =============================================================================
 
@@ -19,11 +22,12 @@
 
 // STATIC VARIABLES
 // ===================================================================
-std::string tetromino[7]; // The game pieces
-int nFieldWidth = 12;     // Width of the gaming field
-int nFieldHeight = 18;    // Height of the gaming field
-unsigned char *pField =
-    nullptr;             // The gaming fiels will be stored as a char array
+// The 7 tetromino shapes (`tetris::kTetrominoes`) and the rotation helper
+// (`tetris::Rotate`) now live in their own translation units.
+// The playfield itself is encapsulated by `tetris::Field`.
+tetris::Field field;     // Game playfield (replaces the raw pField array)
+const int nFieldWidth  = tetris::kFieldWidth;
+const int nFieldHeight = tetris::kFieldHeight;
 uint nScreenWidth = 42;  // Width of the main window
 uint nScreenHeight = 23; // Height of the main window
 WINDOW *screen,          // Windows used to display stuff
@@ -32,48 +36,6 @@ int ch; // Variable to manage user input
 
 // HELPER FUNCTIONS
 // ===================================================================
-
-// To apply rotation to a piece, instead of rotating the piece itself, we
-// translate the coordinates. This way we can easily create a new piece without
-// having to manage each piece alone, saving some precious memory
-int Rotate(int px, int py, int r) {
-  switch (r % 4) {
-  case 0:
-    return (py << 2) + px;
-  case 1:
-    return 12 + py - (px << 2);
-  case 2:
-    return 15 - (py << 2) - px;
-  case 3:
-    return 3 - py + (px << 2);
-  }
-  return 0;
-}
-
-// Collision detection. A rather simple proceeding, we just compare the position
-// in the tetromino with the position it'll occupy in the field. If the
-// tetromino has an 'X' and the field has anything but a blank, then it will
-// collide and thus block the piece in place
-bool DoesPieceFit(int nTetromino, int nRotation, int nPosX, int nPosY) {
-  for (int px = 0; px < 4; ++px) {
-    for (int py = 0; py < 4; ++py) {
-      // Get piece index
-      int pi = Rotate(px, py, nRotation);
-
-      // Get field index
-      int fi = (nPosY + py) * nFieldWidth + (nPosX + px);
-
-      // Check bounds
-      if (nPosX + px >= 0 && nPosX + px < nFieldWidth) {
-        if (nPosY + py >= 0 && nPosY + py < nFieldHeight) {
-          if (tetromino[nTetromino][pi] == 'X' && pField[fi] != 0)
-            return false;
-        }
-      }
-    }
-  }
-  return true;
-}
 
 // Helper function to create a boxed window using ncurses
 WINDOW *create_newwin(int height, int width, int starty, int startx) {
@@ -100,32 +62,8 @@ int main(int argc, char **argv) {
   // Initializing locale for using unicode chars
   setlocale(LC_ALL, "");
 
-  // Game assets. Each tetromino is a 4 x 4 shape stored
-  // as a string. A 'X' denotes a filled cell and a '.'
-  // denotes a hole
-  tetromino[0].append("..X...X...X...X."); // Vertical bar
-  tetromino[1].append(".X...X...XX....."); // L shape
-  tetromino[2].append("..X...X..XX....."); // Inverted L shape
-  tetromino[3].append(".X...XX...X....."); // S shape
-  tetromino[4].append("..X..XX..X......"); // Z shape
-  tetromino[5].append("..X..XX...X....."); // T shape
-  tetromino[6].append(".....XX..XX....."); // O shape
-
-  // Initializing the gaming field. It is stored as a unsigned char array
-  // with values from 0 to 9. The code is:
-  // 0 - denotes a blank space
-  // 1 to 7 - denotes each tetromino shape
-  // 8 - used to mark full lines to be removed
-  // 9 - denotes the borders of the gaming field
-  // In the initialization, we just fill it with either 0s or 9s, as it
-  // initially has only the borders and blank spaces
-  pField = new unsigned char[nFieldWidth * nFieldHeight];
-  for (uint x = 0; x < nFieldWidth; ++x) {
-    for (uint y = 0; y < nFieldHeight; ++y) {
-      pField[y * nFieldWidth + x] =
-          (x == 0 || x == nFieldWidth - 1 || y == nFieldHeight - 1) ? 9 : 0;
-    }
-  }
+  // Game assets (tetromino shapes) are defined in tetris::kTetrominoes.
+  // The playfield is initialized by the `tetris::Field` default constructor.
 
   // Ncurses mode initialization
   initscr();   // Start curses mode
@@ -265,20 +203,20 @@ int main(int argc, char **argv) {
       break;
     case KEY_LEFT: // Left arrow pressed, check collision and move the piece if
                    // possible
-      if (DoesPieceFit(nCurrentPiece, nCurrentRotation, nCurrentX - 1,
-                       nCurrentY)) {
+      if (field.fits(nCurrentPiece, nCurrentRotation, nCurrentX - 1,
+                     nCurrentY)) {
         --nCurrentX;
       }
       break;
     case KEY_RIGHT: // Right arrow pressed
-      if (DoesPieceFit(nCurrentPiece, nCurrentRotation, nCurrentX + 1,
-                       nCurrentY)) {
+      if (field.fits(nCurrentPiece, nCurrentRotation, nCurrentX + 1,
+                     nCurrentY)) {
         ++nCurrentX;
       }
       break;
     case KEY_DOWN: // Down arrow pressed
-      if (DoesPieceFit(nCurrentPiece, nCurrentRotation, nCurrentX,
-                       nCurrentY + 1)) {
+      if (field.fits(nCurrentPiece, nCurrentRotation, nCurrentX,
+                     nCurrentY + 1)) {
         ++nCurrentY;
       }
       break;
@@ -286,8 +224,8 @@ int main(int argc, char **argv) {
     case 'Z': // Z key is used for rotation. Here, we also block the movement if
               // the player holds down the key, so it will always rotate once
       nCurrentRotation +=
-          (!bRotateHold && DoesPieceFit(nCurrentPiece, nCurrentRotation + 1,
-                                        nCurrentX, nCurrentY))
+          (!bRotateHold && field.fits(nCurrentPiece, nCurrentRotation + 1,
+                                      nCurrentX, nCurrentY))
               ? 1
               : 0;
       bRotateHold = true;
@@ -320,21 +258,13 @@ int main(int argc, char **argv) {
     if (bForceDown) {
 
       // If yes, just check for collision and move the piece
-      if (DoesPieceFit(nCurrentPiece, nCurrentRotation, nCurrentX,
-                       nCurrentY + 1)) {
+      if (field.fits(nCurrentPiece, nCurrentRotation, nCurrentX,
+                     nCurrentY + 1)) {
         nCurrentY++;
       } else {
 
-        // If there is a collision, we have some things to check...
         // Lock the current piece into the field
-        for (int px = 0; px < 4; px++) {
-          for (int py = 0; py < 4; py++) {
-            if (tetromino[nCurrentPiece][Rotate(px, py, nCurrentRotation)] ==
-                'X')
-              pField[(nCurrentY + py) * nFieldWidth + (nCurrentX + px)] =
-                  nCurrentPiece + 1;
-          }
-        }
+        field.lockPiece(nCurrentPiece, nCurrentRotation, nCurrentX, nCurrentY);
 
         // Increase piece count
         nPieceCount++;
@@ -345,25 +275,8 @@ int main(int argc, char **argv) {
             nSpeed--;
         }
 
-        // Check for full lines. Here, we don't need to check the entire field,
-        // we just check within the last piece played. We run over its height,
-        // checking if every cell along the width is not blank. The full line is
-        // filled with a different charater and the Y coordinate is pushed back
-        // to the vector
-        for (int py = 0; py < 4; py++) {
-          if (nCurrentY + py < nFieldHeight - 1) {
-            bool bLine = true;
-            for (int px = 1; px < nFieldWidth - 1; px++) {
-              bLine &= (pField[(nCurrentY + py) * nFieldWidth + px]) != 0;
-            }
-            if (bLine) {
-              for (int px = 1; px < nFieldWidth - 1; px++) {
-                pField[(nCurrentY + py) * nFieldWidth + px] = 8;
-              }
-              vLines.push_back(nCurrentY + py);
-            }
-          }
-        }
+        // Flag any full lines for the upcoming clear animation.
+        vLines = field.markFullLines(nCurrentY);
 
         // Each piece gives 25 points when locked to the field
         nScore += 25;
@@ -382,8 +295,8 @@ int main(int argc, char **argv) {
             distribution(generator); // rand() % 7;    // And we sort a new one
 
         // If piece does not fit, game over
-        bGameOver = !DoesPieceFit(nCurrentPiece, nCurrentRotation, nCurrentX,
-                                  nCurrentY);
+        bGameOver = !field.fits(nCurrentPiece, nCurrentRotation, nCurrentX,
+                                nCurrentY);
       }
       nSpeedCounter = 0; // As the piece has moved, reset the counter
     }
@@ -399,13 +312,13 @@ int main(int argc, char **argv) {
     // ===============================================================================================
 
     // Draw game field
-    for (uint x = 0; x < nFieldWidth; ++x) {
-      for (uint y = 0; y < nFieldHeight; ++y) {
+    for (int x = 0; x < nFieldWidth; ++x) {
+      for (int y = 0; y < nFieldHeight; ++y) {
 
         // We draw a character based in the field coding. Here is a neat trick,
         // we chose the corresponding character based on the code. This helps to
         // save some memory and cycles
-        int i = pField[y * nFieldWidth + x];
+        int i = field.at(x, y);
         if (i > 0 && i < 8)
           wset_color(screen, PIECE_COLOR);
         mvwprintw(screen, y + 2, x + 2, "%c", " ABCDEFG=#"[i]);
@@ -419,7 +332,9 @@ int main(int argc, char **argv) {
     wset_color(screen, PIECE_COLOR);
     for (int px = 0; px < 4; ++px) {
       for (int py = 0; py < 4; ++py) {
-        if (tetromino[nCurrentPiece][Rotate(px, py, nCurrentRotation)] == 'X') {
+        if (tetris::kTetrominoes[nCurrentPiece]
+                                [tetris::Rotate(px, py, nCurrentRotation)] ==
+            'X') {
           mvwprintw(screen, (nCurrentY + py + 2), (nCurrentX + px + 2), "%c",
                     nCurrentPiece + 65); // Nice trick :-)
         }
@@ -430,7 +345,7 @@ int main(int argc, char **argv) {
     // Draw next piece in the Next window
     for (int px = 0; px < 4; ++px) {
       for (int py = 0; py < 4; ++py) {
-        if (tetromino[nNextPiece][Rotate(px, py, 0)] == 'X') {
+        if (tetris::kTetrominoes[nNextPiece][tetris::Rotate(px, py, 0)] == 'X') {
           wset_color(nextPieceScreen, PIECE_COLOR);
           mvwprintw(nextPieceScreen, (py + 2), (px + 2), "%c", nNextPiece + 65);
           wunset_color(nextPieceScreen, PIECE_COLOR);
@@ -456,18 +371,7 @@ int main(int argc, char **argv) {
       std::this_thread::sleep_for(
           lineWait); // We want to show it for about half a second
 
-      // Pop lines and move down
-      for (auto &l : vLines) { // Running over the stored coordinates
-        for (int px = 1; px < nFieldWidth - 1;
-             px++) { // and then, over the corresponding columns
-          for (int py = l; py > 0; py--) {
-            pField[py * nFieldWidth + px] =
-                pField[(py - 1) * nFieldWidth +
-                       px]; // and movin everything down
-          }
-          pField[px] = 0;
-        }
-      }
+      field.clearLines(vLines);
       vLines.clear();
     }
 

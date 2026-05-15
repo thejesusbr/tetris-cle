@@ -7,7 +7,14 @@ project(tetris-cle
 include(CTest)
 enable_testing()
 
-add_executable(tetris-cle src/main.cpp)
+add_executable(tetris-cle
+  src/main.cpp
+  src/engine/Tetromino.cpp
+  src/engine/Field.cpp
+)
+target_include_directories(tetris-cle PRIVATE include)
+target_compile_features(tetris-cle PRIVATE cxx_std_17)
+
 find_library(LIBRARY_NCURSESW ncursesw)
 if(LIBRARY_NCURSESW)
   target_link_libraries(tetris-cle ${LIBRARY_NCURSESW})
