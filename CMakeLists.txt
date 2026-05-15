@@ -19,16 +19,19 @@ add_executable(tetris-cle
   src/engine/Field.cpp
   src/engine/Engine.cpp
   src/ui/NcursesView.cpp
+  src/ui/OpenTuiView.cpp
 )
 target_include_directories(tetris-cle PRIVATE include)
 target_compile_features(tetris-cle PRIVATE cxx_std_17)
 
 find_library(LIBRARY_NCURSESW ncursesw)
 if(LIBRARY_NCURSESW)
-  target_link_libraries(tetris-cle ${LIBRARY_NCURSESW})
+  target_link_libraries(tetris-cle PRIVATE ${LIBRARY_NCURSESW})
 else()
   MESSAGE( FATAL "This program depends on ncursesw." )
 endif()
+
+target_link_libraries(tetris-cle PRIVATE OpenTUI::opentui)
 
 # ------------------------------------------------------------------ #
 # Smoke-test binary: validates that the OpenTUI shared library can be

@@ -52,10 +52,21 @@ OpenTuiRenderer* createRenderer(uint32_t width,
 
 void destroyRenderer(OpenTuiRenderer* renderer);
 
+/* Takes ownership of the terminal: switches to the alternate screen,
+ * queries capabilities and prepares the output stream for buffered
+ * rendering. Must be called once before the first render(). The matching
+ * teardown is handled by destroyRenderer. */
+void setupTerminal(OpenTuiRenderer* renderer, bool useAlternateScreen);
+
 /* OpenTUI can drive its render pump on a background thread. We keep it
  * single-threaded by passing false; the main loop calls `render()`
  * explicitly each frame. */
 void setUseThread(OpenTuiRenderer* renderer, bool useThread);
+
+/* When true, the renderer clears the surface as part of its shutdown
+ * sequence. Useful with non-alternate-screen rendering; harmless with
+ * alt-screen. */
+void setClearOnShutdown(OpenTuiRenderer* renderer, bool clear);
 
 /* Wipes the terminal back to its original state. Call before exit so
  * the user gets their shell prompt back. */
