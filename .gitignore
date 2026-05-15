@@ -1,2 +1,5 @@
 build/
 .vscode/
+
+# Portable Zig toolchain downloaded by cmake/BuildOpenTUI.cmake
+third_party/zig/
