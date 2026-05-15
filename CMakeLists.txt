@@ -11,6 +11,7 @@ add_executable(tetris-cle
   src/main.cpp
   src/engine/Tetromino.cpp
   src/engine/Field.cpp
+  src/engine/Engine.cpp
 )
 target_include_directories(tetris-cle PRIVATE include)
 target_compile_features(tetris-cle PRIVATE cxx_std_17)
