@@ -343,8 +343,8 @@ void OpenTuiView::restoreStdin() {
 // Main loop
 // --------------------------------------------------------------------
 
-const GameState& OpenTuiView::run(Engine& engine) {
-    if (!renderer_) return engine.state();
+bool OpenTuiView::run(Engine& engine) {
+    if (!renderer_) return false;
 
     // If the terminal is too small we show a static message and wait
     // for the player to press q. The game does not progress.
@@ -369,12 +369,12 @@ const GameState& OpenTuiView::run(Engine& engine) {
             const ssize_t n = ::read(STDIN_FILENO, b, sizeof(b));
             for (ssize_t i = 0; i < n; ++i) {
                 if (b[i] == 'q' || b[i] == 'Q') {
-                    engine.applyInput(Action::Quit);
+                    return false;
                 }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
-        return engine.state();
+        return false;
     }
 
     using clock = std::chrono::steady_clock;
@@ -387,7 +387,9 @@ const GameState& OpenTuiView::run(Engine& engine) {
             std::chrono::duration<float>(frameStart - previous).count();
         previous = frameStart;
 
-        pumpInput(engine);
+        if (!pumpInput(engine)) {
+            return false;
+        }
         engine.applyInput(Action::None);
 
         engine.update(dt);
@@ -400,13 +402,24 @@ const GameState& OpenTuiView::run(Engine& engine) {
         }
     }
 
-    return engine.state();
+    // Game Over screen loop
+    render(engine.state());
+
+    while (true) {
+        uint8_t b[8];
+        const ssize_t n = ::read(STDIN_FILENO, b, sizeof(b));
+        for (ssize_t i = 0; i < n; ++i) {
+            if (b[i] == 'q' || b[i] == 'Q') return false;
+            if (b[i] == ' ') return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
 }
 
-void OpenTuiView::pumpInput(Engine& engine) {
+bool OpenTuiView::pumpInput(Engine& engine) {
     uint8_t buf[64];
     const ssize_t n = ::read(STDIN_FILENO, buf, sizeof(buf));
-    if (n <= 0) return;
+    if (n <= 0) return true;
 
     size_t i = 0;
     while (i < static_cast<size_t>(n)) {
@@ -419,9 +432,11 @@ void OpenTuiView::pumpInput(Engine& engine) {
         }
         if (buf[i] == 0x1b) { ++i; continue; }
         const Action ascii = translateAscii(buf[i]);
+        if (ascii == Action::Quit) return false;
         if (ascii != Action::None) engine.applyInput(ascii);
         ++i;
     }
+    return true;
 }
 
 // --------------------------------------------------------------------
@@ -549,6 +564,34 @@ void OpenTuiView::render(const GameState& s) {
         const int fieldCenterY = py + kFieldY + kFieldHeight / 2;
         drawText(buf, fieldCenterX - msgLen / 2, fieldCenterY,
                  msg, kPauseFg, &kPauseBg);
+    }
+
+    if (s.gameOver) {
+        const int boxW = 24;
+        const int boxH = 6;
+        const int boxX = px + kFieldX + (kFieldWidth * kCellW - boxW) / 2;
+        const int boxY = py + kFieldY + kFieldHeight / 2 - 3;
+
+        drawBox(buf, boxX, boxY, boxW, boxH, kBorderColor, kPauseBg, " GAME OVER ");
+
+        char scoreStr[32];
+        std::snprintf(scoreStr, sizeof(scoreStr), "Final Score: %u", static_cast<unsigned>(s.score));
+
+        // Center the score and menu text
+        const int innerWidth = boxW - 2;
+        const int scoreLen = static_cast<int>(std::strlen(scoreStr));
+        const int scoreX = boxX + 1 + (innerWidth - scoreLen) / 2;
+        drawText(buf, scoreX, boxY + 2, scoreStr, kWhite, &kPauseBg);
+
+        const char* playAgainMsg = "Space - Play Again";
+        const int playAgainLen = static_cast<int>(std::strlen(playAgainMsg));
+        const int playAgainX = boxX + 1 + (innerWidth - playAgainLen) / 2;
+        drawText(buf, playAgainX, boxY + 4, playAgainMsg, kPauseFg, &kPauseBg);
+
+        const char* quitMsg = "Q - Quit";
+        const int quitLen = static_cast<int>(std::strlen(quitMsg));
+        const int quitX = boxX + 1 + (innerWidth - quitLen) / 2;
+        drawText(buf, quitX, boxY + 5, quitMsg, kGray, &kPauseBg);
     }
 
     const bool force = firstRender_;

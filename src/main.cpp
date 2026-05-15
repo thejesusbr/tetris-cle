@@ -16,21 +16,23 @@
 
 int main(int /*argc*/, char** /*argv*/) {
     std::random_device rd;
-    const uint64_t seed = (static_cast<uint64_t>(rd()) << 32) | rd();
-
-    tetris::Engine engine(seed);
+    uint64_t seed = (static_cast<uint64_t>(rd()) << 32) | rd();
 
     // RAII: the view owns the terminal lifecycle. The explicit scope
     // makes sure the view's destructor (which restores the terminal)
-    // runs before we print the final score to stdout.
-    uint32_t finalScore = 0;
+    // runs cleanly.
     {
         tetris::ui::OpenTuiView view;
-        finalScore = view.run(engine).score;
+        bool playAgain = true;
+
+        while (playAgain) {
+            tetris::Engine engine(seed);
+            playAgain = view.run(engine);
+
+            // New seed for the next round
+            seed = (static_cast<uint64_t>(rd()) << 32) | rd();
+        }
     }
 
-    std::cout << "###################################" << std::endl;
-    std::cout << "  Game over... Score: " << finalScore << std::endl;
-    std::cout << "###################################" << std::endl;
     return 0;
 }

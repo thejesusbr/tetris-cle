@@ -25,14 +25,15 @@ public:
     OpenTuiView(const OpenTuiView&) = delete;
     OpenTuiView& operator=(const OpenTuiView&) = delete;
 
-    const GameState& run(Engine& engine) override;
+    bool run(Engine& engine) override;
 
 private:
     void render(const GameState& s);
 
     // Reads whatever bytes stdin has waiting (raw mode, non-blocking),
     // parses them into Actions and dispatches each one to the engine.
-    void pumpInput(Engine& engine);
+    // Returns false if the player hit 'quit', true otherwise.
+    bool pumpInput(Engine& engine);
 
     // Restores stdin to its original termios state. Idempotent.
     void restoreStdin();

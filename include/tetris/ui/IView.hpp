@@ -14,9 +14,9 @@ class IView {
 public:
     virtual ~IView() = default;
 
-    // Blocks until the player quits or the game ends. Returns the final
-    // game state for any post-game reporting the caller wants to do.
-    virtual const GameState& run(Engine& engine) = 0;
+    // Blocks until the player quits or the game ends. Returns true if
+    // the player wants to play again, false if they want to quit.
+    virtual bool run(Engine& engine) = 0;
 };
 
 }  // namespace tetris::ui
