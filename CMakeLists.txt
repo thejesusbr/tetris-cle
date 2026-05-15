@@ -12,6 +12,7 @@ add_executable(tetris-cle
   src/engine/Tetromino.cpp
   src/engine/Field.cpp
   src/engine/Engine.cpp
+  src/ui/NcursesView.cpp
 )
 target_include_directories(tetris-cle PRIVATE include)
 target_compile_features(tetris-cle PRIVATE cxx_std_17)
