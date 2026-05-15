@@ -1,14 +1,14 @@
 #include "tetris/ui/OpenTuiView.hpp"
 
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 
 #include <array>
-#include <cassert>
 #include <chrono>
-#include <cstdio>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <thread>
 
@@ -19,83 +19,148 @@ namespace tetris::ui {
 
 namespace {
 
-// --------------------------------------------------------------------
+// ====================================================================
 // Color palette
-// --------------------------------------------------------------------
+// ====================================================================
 //
 // OpenTUI represents colors as 4 contiguous u16 channels: R, G, B, A.
-// We keep a small table of named colors here for readability.
+// Truecolor terminals get the values verbatim; 256-color terminals
+// snap to the nearest palette entry. We use the Tetris Guideline 2002
+// palette for the seven tetrominoes so the game looks recognizable to
+// anyone familiar with modern Tetris releases.
 
 using Color = std::array<uint16_t, 4>;
 
-constexpr uint16_t F = 65535;  // full intensity
+constexpr uint16_t F = 65535;     // full intensity
+constexpr uint16_t Z = 0;         // none
 
-constexpr Color kBlack       = {0,    0,    0,    F};
-constexpr Color kWhite       = {F,    F,    F,    F};
-constexpr Color kYellow      = {F,    F,    0,    F};
-constexpr Color kBlue        = {0,    0,    F,    F};
-constexpr Color kGray        = {25000, 25000, 25000, F};
-constexpr Color kDarkGray    = {12000, 12000, 12000, F};
-constexpr Color kBorderColor = {45000, 45000, 45000, F};
+inline constexpr Color rgb(int r, int g, int b) {
+    return {static_cast<uint16_t>(r * 257),
+            static_cast<uint16_t>(g * 257),
+            static_cast<uint16_t>(b * 257),
+            F};
+}
 
-// --------------------------------------------------------------------
-// Layout constants (mirror the original ncurses layout)
-// --------------------------------------------------------------------
+constexpr Color kBlack       = rgb(  0,   0,   0);
+constexpr Color kWhite       = rgb(255, 255, 255);
+constexpr Color kGray        = rgb(180, 180, 180);
+constexpr Color kDimGray     = rgb( 90,  90,  90);
+constexpr Color kBorderColor = rgb(160, 160, 160);
+constexpr Color kPauseFg     = rgb(255, 215,  64);   // amber-ish yellow
+constexpr Color kPauseBg     = rgb( 20,  40, 110);   // deep blue
+constexpr Color kFieldBg     = rgb( 10,  10,  20);   // very dark blueish
+
+// Tetris Guideline 2002 colors, indexed by tetromino id 0..6 which
+// matches the order in tetris::kTetrominoes:
+//   0 -> I (vertical bar)  -> cyan
+//   1 -> L                  -> orange  (this codebase swaps L/J vs guideline,
+//   2 -> J                  -> blue     but we keep the visual identity)
+//   3 -> S                  -> green
+//   4 -> Z                  -> red
+//   5 -> T                  -> purple
+//   6 -> O (square)         -> yellow
+constexpr std::array<Color, 7> kPieceColors = {{
+    rgb(  0, 200, 220),  // I  cyan
+    rgb(230, 130,  30),  // L  orange
+    rgb( 40,  90, 220),  // J  blue
+    rgb( 60, 200,  80),  // S  green
+    rgb(220,  60,  60),  // Z  red
+    rgb(170,  80, 220),  // T  purple
+    rgb(230, 210,  60),  // O  yellow
+}};
+
+// ====================================================================
+// Layout (cell-doubling)
+// ====================================================================
 //
-//  ┌── kScreen ───────────────────────────────┐
-//  │ TETRIS Command Line Edition              │
-//  │ ┌───── field (12x18) ─┐ ┌── score ─┐     │
-//  │ │                     │ │          │     │
-//  │ │   ...               │ └──────────┘     │
-//  │ │                     │ ┌── next ─┐┌spec┐│
-//  │ │                     │ │         ││    ││
-//  │ │                     │ └─────────┘└────┘│
-//  │ └─────────────────────┘                  │
-//  │ ← ↓ → to move, z to rotate, p to pause   │
-//  │ space to use special, q to quit.         │
-//  └──────────────────────────────────────────┘
+// Terminal cells are roughly 2x as tall as they are wide (font-dependent
+// but ~2:1 is the rule of thumb). To make the tetrominoes look square
+// we draw every logical playfield cell as TWO horizontal terminal
+// cells. The same doubling is applied to the next-piece preview.
+//
+// Doubled layout (each digit in the diagram is one terminal column):
+//
+//     0         1         2         3         4         5         6
+//     0123456789012345678901234567890123456789012345678901234567890123
+//   0 +----------------------- TETRIS CLE ---------------------------+
+//   1 |                                                              |
+//   2 | +========================+   +-- Score ----+                 |
+//   3 | |##                    ##|   |             |                 |
+//   4 | |##                    ##|   +-------------+                 |
+//   5 | |##                    ##|   +-- Next --+ +-- Special --+    |
+//   6 | |##                    ##|   |          | |             |    |
+//   7 | |##                    ##|   |          | +-------------+    |
+//   8 | |##                    ##|   |          |                    |
+//   9 | |##                    ##|   |          |                    |
+//  10 | |##                    ##|   +----------+                    |
+//  11 | |##                    ##|                                   |
+//  12 | |##                    ##|                                   |
+//  13 | |##                    ##|                                   |
+//  14 | |##                    ##|                                   |
+//  15 | |##                    ##|                                   |
+//  16 | |##                    ##|                                   |
+//  17 | |##                    ##|                                   |
+//  18 | |##                    ##|                                   |
+//  19 | |##                    ##|                                   |
+//  20 | |########################|                                   |
+//  21 | |                                                            |
+//  22 | |  <- v -> move    z rotate    space special                 |
+//  23 | |  p pause         q quit                                    |
+//  24 +--------------------------------------------------------------+
+//
+// kFieldCols = kFieldWidth * 2     (= 24 columns inside the playfield box)
+// kFieldRows = kFieldHeight        (= 18 rows)
+// kPanelWidth/Height: the full panel above.
 
-constexpr int kScreenWidth  = 42;
-constexpr int kScreenHeight = 23;
+constexpr int kCellW = 2;                    // terminal cells per playfield col
+constexpr int kCellH = 1;                    // terminal cells per playfield row
 
-// Position of the field (top-left, inside the screen)
+constexpr int kPanelWidth  = 64;
+constexpr int kPanelHeight = 25;
+
+// Position of the playfield (inside the panel; panel-relative).
 constexpr int kFieldX = 2;
 constexpr int kFieldY = 2;
 
-// Side panel positions
-constexpr int kScoreX     = 17;
-constexpr int kScoreY     = 2;
-constexpr int kScoreW     = 12;
-constexpr int kScoreH     = 3;
+// Side panels (panel-relative, doubled-pixel coordinates).
+constexpr int kScoreX = 32, kScoreY = 2, kScoreW = 14, kScoreH = 3;
+constexpr int kNextX  = 32, kNextY  = 5, kNextW  = 12, kNextH  = 6;
+constexpr int kSpecialX = 46, kSpecialY = 5, kSpecialW = 15, kSpecialH = 3;
 
-constexpr int kNextX = 17;
-constexpr int kNextY = 5;
-constexpr int kNextW = 8;
-constexpr int kNextH = 7;
+// Help text rows (panel-relative).
+constexpr int kHelpRowA = kPanelHeight - 3;
+constexpr int kHelpRowB = kPanelHeight - 2;
 
-constexpr int kSpecialX = 26;
-constexpr int kSpecialY = 5;
-constexpr int kSpecialW = 9;
-constexpr int kSpecialH = 3;
+// Minimum terminal size required to fit the panel + a 1-cell margin.
+constexpr int kMinCols = kPanelWidth + 2;
+constexpr int kMinRows = kPanelHeight + 1;
 
-// Box drawing characters used by bufferDrawBox. The order must match
-// the upstream OpenTUI conventions (TL, TR, BL, BR, H, V, T-junctions
-// and crosses are also accepted in extended form but we only need the
-// 8-char light-line set).
+// ====================================================================
+// Box drawing characters
+// ====================================================================
+
 constexpr std::array<uint32_t, 8> kLightBox = {
-    U'\u250C', U'\u2510', U'\u2514', U'\u2518',  // corners
-    U'\u2500', U'\u2502',                        // horizontal, vertical
-    U'\u251C', U'\u2524',                        // t-junctions (filler)
+    U'\u250C', U'\u2510', U'\u2514', U'\u2518',  // corners ┌ ┐ └ ┘
+    U'\u2500', U'\u2502',                        // horizontal ─, vertical │
+    U'\u251C', U'\u2524',                        // t-junctions ├ ┤
 };
 
-// Bit-packed options for bufferDrawBox:
-//   bit 0: draw left, bit 1: draw bottom, bit 2: draw right, bit 3: draw top
-//   bit 4: fill interior with background
+// bit-packed options for bufferDrawBox: all 4 sides + fill interior
 constexpr uint32_t kAllSidesAndFill = 0b11111;
 
-// --------------------------------------------------------------------
-// Tiny helpers
-// --------------------------------------------------------------------
+// Unicode "FULL BLOCK". One character per terminal cell; with cell
+// doubling, a logical piece cell is rendered as two adjacent full
+// blocks of the same color, giving an almost-square look.
+constexpr const char kFullBlock[]  = "\xE2\x96\x88";    // U+2588 █
+// A slightly dimmer block, used for the flashing line-clear animation.
+constexpr const char kMediumShade[] = "\xE2\x96\x92";   // U+2592 ▒
+// Wall character: a light vertical bar repeated. Looks like a thin
+// frame and reads nicely as "this is the cage", not as content.
+constexpr const char kWallBlock[]  = "\xE2\x96\x88";    // also U+2588, but in dim gray
+
+// ====================================================================
+// Helpers
+// ====================================================================
 
 inline void drawText(OpenTuiBuffer* buf, int x, int y, const char* text,
                      const Color& fg, const Color* bg = nullptr) {
@@ -126,18 +191,22 @@ inline void drawBox(OpenTuiBuffer* buf, int x, int y, int w, int h,
                   nullptr, 0);
 }
 
-// --------------------------------------------------------------------
-// Input parsing
-// --------------------------------------------------------------------
-//
-// Tetris only needs a tiny subset of terminal keys:
-//   - Arrow keys (left/right/down) which arrive as CSI sequences:
-//       ESC '[' 'A'/'B'/'C'/'D'
-//   - Plain ASCII: 'p', 'q', 'z', ' '
-//
-// We read all available bytes at the start of each frame and feed
-// recognized keys to the engine. Anything we don't recognize is
-// silently dropped, matching ncurses' behavior with timeout(0).
+// Paints a doubled "logical cell" at (logicalX, logicalY) inside the
+// playfield with the given color. Effectively draws two adjacent full
+// blocks at panel-relative coordinates.
+inline void drawPieceCell(OpenTuiBuffer* buf, int panelX, int panelY,
+                          int logicalX, int logicalY,
+                          const Color& color, const Color& bg,
+                          const char* glyph = kFullBlock) {
+    const int sx = panelX + kFieldX + logicalX * kCellW;
+    const int sy = panelY + kFieldY + logicalY * kCellH;
+    drawText(buf, sx,     sy, glyph, color, &bg);
+    drawText(buf, sx + 1, sy, glyph, color, &bg);
+}
+
+// ====================================================================
+// Input parsing (unchanged)
+// ====================================================================
 
 Action translateAscii(uint8_t c) {
     switch (c) {
@@ -149,18 +218,31 @@ Action translateAscii(uint8_t c) {
     }
 }
 
-// Returns the consumed byte count, or 0 if `buf` does not begin with a
-// CSI arrow key. On success `out` is set to the corresponding Action
-// (or Action::None for "recognized but irrelevant" sequences).
 size_t parseCsi(const uint8_t* buf, size_t len, Action& out) {
     if (len < 3 || buf[0] != 0x1b || buf[1] != '[') return 0;
     switch (buf[2]) {
-        case 'A': out = Action::None;  return 3;  // Up: not used in this game
+        case 'A': out = Action::None;  return 3;
         case 'B': out = Action::Down;  return 3;
         case 'C': out = Action::Right; return 3;
         case 'D': out = Action::Left;  return 3;
-        default:  return 0;  // unknown CSI; let caller skip 1 byte and retry
+        default:  return 0;
     }
+}
+
+// ====================================================================
+// Terminal size detection
+// ====================================================================
+
+struct TermSize { int cols; int rows; };
+
+TermSize queryTerminalSize() {
+    winsize ws{};
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 && ws.ws_row > 0) {
+        return {static_cast<int>(ws.ws_col), static_cast<int>(ws.ws_row)};
+    }
+    // Reasonable default if the ioctl fails (e.g. running inside a pty
+    // that hasn't reported a size yet).
+    return {80, 24};
 }
 
 }  // namespace
@@ -190,9 +272,24 @@ OpenTuiView::OpenTuiView() {
         fcntl(STDIN_FILENO, F_SETFL, savedStdinFlags_ | O_NONBLOCK);
     }
 
-    // ----- 2. create renderer and attach to the terminal -----
-    renderer_ = createRenderer(static_cast<uint32_t>(width_),
-                               static_cast<uint32_t>(height_),
+    // ----- 2. measure the terminal & compute centering -----
+    const TermSize sz = queryTerminalSize();
+    termCols_ = sz.cols;
+    termRows_ = sz.rows;
+    terminalTooSmall_ = (termCols_ < kMinCols) || (termRows_ < kMinRows);
+
+    if (terminalTooSmall_) {
+        // Center an error label on whatever space we have.
+        panelX_ = 0;
+        panelY_ = 0;
+    } else {
+        panelX_ = (termCols_ - kPanelWidth)  / 2;
+        panelY_ = (termRows_ - kPanelHeight) / 2;
+    }
+
+    // ----- 3. create renderer at the full terminal size -----
+    renderer_ = createRenderer(static_cast<uint32_t>(termCols_),
+                               static_cast<uint32_t>(termRows_),
                                /*testing=*/false,
                                /*remote=*/false);
     if (!renderer_) {
@@ -228,7 +325,38 @@ void OpenTuiView::restoreStdin() {
 // --------------------------------------------------------------------
 
 const GameState& OpenTuiView::run(Engine& engine) {
-    if (!renderer_) return engine.state();  // construction failed
+    if (!renderer_) return engine.state();
+
+    // If the terminal is too small we show a static message and wait
+    // for the player to press q. The game does not progress.
+    if (terminalTooSmall_) {
+        OpenTuiBuffer* buf = getNextBuffer(renderer_);
+        if (buf) {
+            bufferClear(buf, kBlack.data());
+            char line1[96];
+            std::snprintf(line1, sizeof(line1),
+                          "Terminal too small: %dx%d. Need at least %dx%d.",
+                          termCols_, termRows_, kMinCols, kMinRows);
+            const int y = termRows_ / 2;
+            drawText(buf, 1, y,     line1, kWhite);
+            drawText(buf, 1, y + 1, "Resize the window and restart. Press q to quit.",
+                     kGray);
+            ::render(renderer_, /*force=*/true);
+        }
+
+        // Wait for q.
+        while (!engine.state().gameOver) {
+            uint8_t b[8];
+            const ssize_t n = ::read(STDIN_FILENO, b, sizeof(b));
+            for (ssize_t i = 0; i < n; ++i) {
+                if (b[i] == 'q' || b[i] == 'Q') {
+                    engine.applyInput(Action::Quit);
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        return engine.state();
+    }
 
     using clock = std::chrono::steady_clock;
     const auto targetFrame = std::chrono::milliseconds(16);
@@ -241,7 +369,7 @@ const GameState& OpenTuiView::run(Engine& engine) {
         previous = frameStart;
 
         pumpInput(engine);
-        engine.applyInput(Action::None);  // release edge-trigger guards
+        engine.applyInput(Action::None);
 
         engine.update(dt);
 
@@ -263,7 +391,6 @@ void OpenTuiView::pumpInput(Engine& engine) {
 
     size_t i = 0;
     while (i < static_cast<size_t>(n)) {
-        // Try CSI arrow first
         Action a = Action::None;
         const size_t consumed = parseCsi(buf + i, static_cast<size_t>(n) - i, a);
         if (consumed > 0) {
@@ -271,11 +398,7 @@ void OpenTuiView::pumpInput(Engine& engine) {
             i += consumed;
             continue;
         }
-
-        // Lone ESC (no following [): drop it (could also map to Quit; we
-        // already have 'q' for that).
         if (buf[i] == 0x1b) { ++i; continue; }
-
         const Action ascii = translateAscii(buf[i]);
         if (ascii != Action::None) engine.applyInput(ascii);
         ++i;
@@ -290,98 +413,123 @@ void OpenTuiView::render(const GameState& s) {
     OpenTuiBuffer* buf = getNextBuffer(renderer_);
     if (!buf) return;
 
+    // 1. Wipe entire surface to black so we don't see stale content if
+    //    the terminal was resized between frames.
     bufferClear(buf, kBlack.data());
 
-    // ---- Outer chrome ----
-    drawBox(buf, 0, 0, kScreenWidth, kScreenHeight,
+    const int px = panelX_;
+    const int py = panelY_;
+
+    // 2. Outer panel chrome with title.
+    drawBox(buf, px, py, kPanelWidth, kPanelHeight,
             kBorderColor, kBlack, "TETRIS Command Line Edition");
 
-    drawText(buf, 2, kScreenHeight - 3,
-             "<- v -> to move, z to rotate, p to pause,", kGray);
-    drawText(buf, 2, kScreenHeight - 2,
-             "space to use special, q to quit.", kGray);
+    // Help lines.
+    drawText(buf, px + 2, py + kHelpRowA,
+             "\xE2\x86\x90 \xE2\x86\x93 \xE2\x86\x92 move    z rotate    "
+             "space special",
+             kGray);
+    drawText(buf, px + 2, py + kHelpRowB,
+             "p pause         q quit", kGray);
 
-    // ---- Field ----
-    //
-    // We draw each non-empty cell as a single character. The encoding is
-    // the same as the original game:
-    //   0      -> empty (space)
-    //   1..7   -> 'A'..'G' (locked tetrominoes)
-    //   8      -> '=' (line flashing for clear animation)
-    //   9      -> '#' (border)
-    static const char kGlyphs[] = " ABCDEFG=#";
+    // 3. Playfield frame. Inside it the cells are kFieldWidth * kCellW
+    //    columns wide (24) and kFieldHeight rows tall (18). We draw the
+    //    bounding box one cell larger on each side.
+    const int fieldBoxW = kFieldWidth  * kCellW + 2;
+    const int fieldBoxH = kFieldHeight + 2;
+    drawBox(buf,
+            px + kFieldX - 1, py + kFieldY - 1,
+            fieldBoxW, fieldBoxH,
+            kBorderColor, kFieldBg);
 
-    for (int x = 0; x < s.field.width(); ++x) {
-        for (int y = 0; y < s.field.height(); ++y) {
-            const int i = s.field.at(x, y);
-            const char glyph = kGlyphs[i];
-            const bool colored = (i > 0 && i < 8);
-            const Color& fg = colored ? kBlack : kGray;
-            const Color& bg = colored ? kWhite : kBlack;
-            const char str[2] = {glyph, '\0'};
-            drawText(buf, kFieldX + x, kFieldY + y, str, fg, &bg);
+    // 4. Field cells.
+    for (int x = 0; x < kFieldWidth; ++x) {
+        for (int y = 0; y < kFieldHeight; ++y) {
+            const uint8_t c = s.field.at(x, y);
+            if (c == kCellEmpty) continue;
+
+            if (c >= 1 && c <= 7) {
+                const Color& col = kPieceColors[c - 1];
+                drawPieceCell(buf, px, py, x, y, col, kFieldBg);
+            } else if (c == kCellFlash) {
+                drawPieceCell(buf, px, py, x, y, kWhite, kFieldBg,
+                              kMediumShade);
+            } else if (c == kCellBorder) {
+                // The bottom row's border cells are part of the field
+                // proper; we render them in dim gray so they read as
+                // "floor", not as a piece.
+                drawPieceCell(buf, px, py, x, y, kDimGray, kFieldBg);
+            }
         }
     }
 
-    // ---- Active piece (hidden during line-flash) ----
+    // 5. Active piece (hidden while the line-flash animation runs).
     if (s.lineFlashRemaining <= 0.0f) {
-        const Color& fg = kBlack;
-        const Color& bg = kWhite;
-        for (int px = 0; px < 4; ++px) {
-            for (int py = 0; py < 4; ++py) {
+        const Color& col = kPieceColors[s.currentPiece];
+        for (int qx = 0; qx < 4; ++qx) {
+            for (int qy = 0; qy < 4; ++qy) {
                 if (kTetrominoes[s.currentPiece]
-                                [Rotate(px, py, s.rotation)] == 'X') {
-                    const char str[2] = {
-                        static_cast<char>('A' + s.currentPiece), '\0'};
-                    drawText(buf,
-                             kFieldX + s.posX + px,
-                             kFieldY + s.posY + py,
-                             str, fg, &bg);
+                                [Rotate(qx, qy, s.rotation)] == 'X') {
+                    drawPieceCell(buf, px, py,
+                                  s.posX + qx, s.posY + qy,
+                                  col, kFieldBg);
                 }
             }
         }
     }
 
-    // ---- Score panel ----
-    drawBox(buf, kScoreX, kScoreY, kScoreW, kScoreH,
+    // 6. Score panel.
+    drawBox(buf, px + kScoreX, py + kScoreY, kScoreW, kScoreH,
             kBorderColor, kBlack, "Score");
     {
         char tmp[16];
         const int len = std::snprintf(tmp, sizeof(tmp), "%u",
                                       static_cast<unsigned>(s.score));
-        // Right-aligned inside the box
-        const int innerRight = kScoreX + kScoreW - 2;  // last col inside border
-        drawText(buf, innerRight - len + 1, kScoreY + 1, tmp, kWhite);
+        const int innerRight = px + kScoreX + kScoreW - 2;
+        drawText(buf, innerRight - len + 1, py + kScoreY + 1, tmp, kWhite);
     }
 
-    // ---- Next piece preview ----
-    drawBox(buf, kNextX, kNextY, kNextW, kNextH,
-            kBorderColor, kBlack, "Next");
-    for (int px = 0; px < 4; ++px) {
-        for (int py = 0; py < 4; ++py) {
-            if (kTetrominoes[s.nextPiece][Rotate(px, py, 0)] == 'X') {
-                const char str[2] = {
-                    static_cast<char>('A' + s.nextPiece), '\0'};
-                drawText(buf,
-                         kNextX + 2 + px,
-                         kNextY + 1 + py,
-                         str, kBlack, &kWhite);
+    // 7. Next piece preview. We render the upcoming piece using cell
+    //    doubling too, so it has the same look as on the field.
+    drawBox(buf, px + kNextX, py + kNextY, kNextW, kNextH,
+            kBorderColor, kFieldBg, "Next");
+    {
+        // 4x4 preview, doubled => 8 columns wide x 4 rows tall.
+        const int previewX = px + kNextX + 2;
+        const int previewY = py + kNextY + 1;
+        const Color& col = kPieceColors[s.nextPiece];
+        for (int qx = 0; qx < 4; ++qx) {
+            for (int qy = 0; qy < 4; ++qy) {
+                if (kTetrominoes[s.nextPiece]
+                                [Rotate(qx, qy, 0)] == 'X') {
+                    drawText(buf, previewX + qx * kCellW,     previewY + qy,
+                             kFullBlock, col, &kFieldBg);
+                    drawText(buf, previewX + qx * kCellW + 1, previewY + qy,
+                             kFullBlock, col, &kFieldBg);
+                }
             }
         }
     }
 
-    // ---- Special panel ----
-    drawBox(buf, kSpecialX, kSpecialY, kSpecialW, kSpecialH,
+    // 8. Special panel: up to 3 yellow stars, right-to-left.
+    drawBox(buf, px + kSpecialX, py + kSpecialY,
+            kSpecialW, kSpecialH,
             kBorderColor, kBlack, "Special");
     for (uint8_t i = 0; i < s.special; ++i) {
-        // Right-to-left layout, same as the original: positions 6, 4, 2
-        drawText(buf, kSpecialX + 6 - 2 * i, kSpecialY + 1, "*", kYellow);
+        // Use a black star (U+2605 ★) which renders solidly on most fonts.
+        const int cx = px + kSpecialX + kSpecialW - 3 - 2 * i;
+        drawText(buf, cx, py + kSpecialY + 1, "\xE2\x98\x85",
+                 kPauseFg);
     }
 
-    // ---- Pause overlay ----
+    // 9. Pause overlay -- a centered pill over the playfield.
     if (s.paused) {
-        drawText(buf, kFieldX + 1, kScreenHeight / 2,
-                 " PAUSED!! ", kYellow, &kBlue);
+        const char* msg = " PAUSED ";
+        const int msgLen = static_cast<int>(std::strlen(msg));
+        const int fieldCenterX = px + kFieldX + (kFieldWidth  * kCellW) / 2;
+        const int fieldCenterY = py + kFieldY + kFieldHeight / 2;
+        drawText(buf, fieldCenterX - msgLen / 2, fieldCenterY,
+                 msg, kPauseFg, &kPauseBg);
     }
 
     ::render(renderer_, /*force=*/false);

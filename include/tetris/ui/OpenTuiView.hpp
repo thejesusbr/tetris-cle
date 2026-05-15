@@ -39,9 +39,21 @@ private:
 
     OpenTuiRenderer* renderer_ = nullptr;
 
-    // Cached layout. Width/height of the renderer surface.
-    int width_  = 42;
-    int height_ = 23;
+    // Renderer surface size (matches the terminal's columns x rows so we
+    // can paint a black background everywhere and only place the actual
+    // game panel where there's room for it).
+    int termCols_ = 0;
+    int termRows_ = 0;
+
+    // Top-left corner of the centered game panel inside the renderer
+    // surface. The panel itself is kPanelWidth x kPanelHeight (constants
+    // defined in the .cpp file).
+    int panelX_ = 0;
+    int panelY_ = 0;
+
+    // If the terminal is too small the view enters a "too-small" fallback
+    // state: it doesn't try to lay out the panel, just shows a message.
+    bool terminalTooSmall_ = false;
 
     // Original termios saved so we can restore the terminal on exit.
     // Stored as raw bytes to avoid leaking <termios.h> into this header.
